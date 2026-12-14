@@ -1,176 +1,98 @@
-# Predictive Maintenance for Industrial Robots
+# Predictive maintenance on industrial robots
 
-This project focuses on predictive maintenance for industrial robots engaged in nuclear fuel replacement tasks. It combines data analysis, machine learning, and decision-making frameworks to improve fleet management and operational efficiency.
+> Archived (2024).
 
----
+A fleet of 12 robots performs nuclear fuel replacement. Each mission lasts six months and needs at least ten robots
+in working order. Robots degrade as a crack grows in a critical part, and fail through one of three modes: infant
+mortality, control board failure or fatigue crack. Two questions:
 
-## Table of Contents
-1. [Installation](#installation)
-2. [Running the Application](#running-the-application)
-    - [Running Locally](#running-locally)
-    - [Running with Docker](#running-with-docker)
-3. [Project Overview](#project-overview)
-4. [Project Phases](#project-phases)
-5. [Technical Phases](#technical-phases)
-6. [Detailed Phases](#detailed-phases)
-7. [Data Structure](#data-structure)
-8. [Directory Structure](#input-data-structure)
-9. [Lessons Learned](#lessons-learned)
+1. **Survival**: will a given robot fail within the next six months?
+2. **Fleet**: before each mission, which robots should be replaced?
 
----
+The scoring is asymmetric, as in real maintenance: a correct call earns 2, a missed failure costs 4, and replacing
+a robot too early costs a fraction of the useful life thrown away.
 
-## Installation
+## Approach
 
-### Prerequisites
-- **Python**: Version 3.8 or higher  
-- **pip**: Python package installer  
+### 1. Denoising the crack measurements
 
-### Clone the Repository
+Crack length is measured with noise. It is modelled as a logistic curve whose three parameters drift slowly over
+time:
+
+```
+length(t) = β2 / (1 + exp(-(β0 + β1·t)))         measurement noise ~ N(0, 0.05)
+βi(t) = βi(t-1) + ωi                             process noise ωi ~ N(0, σi), σ = (0.01, 0.001, 0.01)
+```
+
+A particle filter (1,000 particles) tracks β0, β1 and β2 for each robot as measurements arrive: particles are
+propagated with the process noise, weighted by how well they explain the new observation, then resampled
+(systematic resampling). The output is a filtered crack length and the current growth parameters, used downstream
+as features.
+
+### 2. Features
+
+For each robot and month: rolling and cumulative statistics of time and filtered length, six monthly lags and their
+ratios, and an STL decomposition (trend, seasonal, residual) of the filtered length. 39 features in total, growth
+parameters included.
+
+### 3. Survival prediction
+
+A gradient boosting survival model (scikit-survival) estimates each robot's survival function. The probability of
+failing within six months is read from that curve and thresholded. Hyperparameters were tuned with Optuna
+(100 trials) on the concordance index.
+
+A multitask LSTM was also tried, forecasting crack length six months ahead together with the probability of each
+failure mode.
+
+### 4. Fleet decision
+
+Started, not finished: the replacement policy for phase II was never completed.
+
+## Code
+
+| Step | Code |
+|---|---|
+| Particle filter | [`core/particle_filter.py`](src/core/particle_filter.py) |
+| Features | [`forecasting/preprocessing`](src/forecasting/preprocessing) |
+| Survival model | [`rul_survival_predictor`](src/forecasting/models_base/rul_survival_predictor) |
+| LSTM forecaster | [`lstm_based_crack_forecaster`](src/forecasting/models_base/lstm_based_crack_forecaster) |
+| Fleet decision | [`fleet_management_predictor`](src/forecasting/models_base/fleet_management_predictor) |
+
+A Streamlit app walks through each step, from exploration to fleet management.
+
+## Run
+
+### Data
+
+The repository ships the training data (`failure_data.csv`, `degradation_data/`) and the testing data
+(`data/input/testing_data/`). Two folders are missing and must be added by hand, from the
+[Kaggle competition](https://www.kaggle.com/competitions/predictive-maintenance-for-industrial-robots-i/data):
+
+```
+data/input/training_data/
+├── pseudo_testing_data/              # from Kaggle
+└── pseudo_testing_data_with_truth/   # from Kaggle
+```
+
+Then install the dependencies, create the output folders and build the merged datasets once:
+
 ```bash
-git clone https://github.com/mriusero/predictive-maintenance-on-industrial-robots
-cd predictive-maintenance-on-industrial-robots
+pip install -r requirements.txt
+mkdir -p data/output/pseudo_testing data/output/testing
+python -c "from src.core.utils import load_data; load_data()"
 ```
 
-### Running the Application
+### App
 
-You can run the application either locally or using Docker.
-
-#### Running Locally
-
-1. **Create and Activate a Virtual Environment**:
-   - **macOS/Linux**:
-     ```bash
-     python3 -m venv venv
-     source venv/bin/activate
-     ```
-   - **Windows**:
-     ```bash
-     python -m venv venv
-     venv\Scripts\activate
-     ```
-
-2. **Install Required Packages**:
-    ```bash
-    pip install -r requirements.txt
-    ```
-
-3. **Launch the Application**:
-   ```bash
-   streamlit run app.py
-   ```
-
-#### Running with Docker
-
-1. **Build the Docker Image**:
-   ```bash
-   docker build -t streamlit .
-   ```
-
-2. **Run the Docker Container**:
-   ```bash
-   docker run -p 8501:8501 streamlit
-   ```
-
-Access the application at [http://localhost:8501](http://localhost:8501).
-
----
-
-## Project Overview
-
-The objective of this project is to enhance predictive maintenance practices for industrial robots, minimizing downtime and ensuring operational continuity. The focus is on leveraging failure data and machine learning models to predict robot performance and make informed maintenance decisions.
-
----
-
-## Project Phases
-
-1. **Context**: Introduction to predictive maintenance and its importance.
-2. **Environment**: Description of the technical setup and dependencies.
-3. **Knowledge Base**: Key mathematical and machine learning concepts.
-4. **Input Data**: Structure and format of data used in the project.
-5. **Testing**: Methods for evaluating model performance.
-6. **Exploration**: Initial data analysis and feature engineering.
-
----
-
-## Technical Phases
-
-- **Feature Engineering**: Extraction of time series and statistical features from failure data.
-- **Prediction Models**: Use of models such as Random Forest, LSTM, and Gradient Boosting Survival Models for Remaining Useful Life (RUL) predictions.
-- **Performance Evaluation**: Metrics include accuracy, confusion matrix, ROC-AUC, and precision-recall curves.
-- **Remaining Work**: Development of a decision-making model for Phase II.
-- **Lessons Learned**: Insights on project management, version control, and team collaboration.
-
----
-
-## Detailed Phases
-
-### Phase I – Remaining Useful Life (RUL) Prediction
-Objective: Predict if a robot will remain operational for the next six months based on historical failure data.
-
-- **Evaluation Criteria**: Rewards and penalties are assigned based on the accuracy of RUL predictions.
-
-### Phase II – Maintenance Decision-Making
-Objective: Decide whether to replace robots before missions, ensuring a minimum of 10 operational robots.
-
-- **Evaluation Criteria**: Rewards for successful missions, penalties for failures or unnecessary replacements.
-
----
-
-## Data Structure
-
-- **`failure_data.csv`**: Summary of failure modes and timestamps.
-- **`Degradation data`**: Time series data on crack length evolution.
-- **`Testing Data`**: Datasets for model validation based on real scenarios.
-
----
-
-## Input Data Structure
-```plaintext
-.
-├── testing_data
-│   └── sent_to_student
-│       ├── group_0
-│       │   ├── Sample_submission.csv
-│       │   ├── testing_data.rar
-│       │   └── testing_item_(n).csv  // n = 50 files
-│       ├── scenario_0
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_1
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_2
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_3
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_4
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_5
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_6
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_7
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_8
-│       │   └── item_(n).csv        // n = 11 files
-│       ├── scenario_9
-│       │   └── item_(n).csv        // n = 11 files
-│       └── testing_data_phase_2.rar
-│
-└── training_data
-    ├── create_a_pseudo_testing_dataset.ipynb
-    ├── degradation_data
-    │   └── item_(n).csv            // n = 50 files
-    ├── failure_data.csv
-    ├── pseudo_testing_data
-    │   └── item_(n).csv            // n = 50 files
-    └── pseudo_testing_data_with_truth
-        ├── Solution.csv
-        └── item_(n).csv            // n = 50 files
+```bash
+streamlit run app.py
 ```
 
----
+or with Docker:
 
-## Lessons Learned
+```bash
+docker build -t predictive-maintenance .
+docker run -p 8501:8501 predictive-maintenance
+```
 
-- **Model Selection**: Importance of choosing models suited to time-series data.
-- **Project Organization**: Emphasis on setting time-focused goals and using version control.
-- **Collaboration**: Benefits of a well-structured repository and documentation for teamwork.
+Stack: Python, NumPy, scikit-survival, statsmodels, TensorFlow, Optuna, Streamlit.
